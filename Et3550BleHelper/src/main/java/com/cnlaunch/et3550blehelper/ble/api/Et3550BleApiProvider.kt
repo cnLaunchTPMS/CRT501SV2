@@ -7,11 +7,19 @@ import android.app.Application
 import android.bluetooth.BluetoothAdapter
 import android.content.Context
 import android.content.pm.PackageManager
-import android.icu.util.DateInterval
 import android.os.Build
+import android.util.Log
 import androidx.core.content.ContextCompat
 import cn.com.heaton.blelibrary.ble.model.BleDevice
+import com.cnlaunch.et3550blehelper.ble.test.CarTreeSerializer
+import com.cnlaunch.et3550blehelper.ble.test.SdCardFileUtil
+import com.cnlaunch.et3550blehelper.ble.test.TestCarMMY
+import com.cnlaunch.et3550blehelper.ble.test.CarMake
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.DelicateCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.newSingleThreadContext
 import java.lang.ref.WeakReference
 
 

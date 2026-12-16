@@ -46,7 +46,10 @@ open class BleCore {
 
 
 
-    //MTU
+    // 每次连接都申请相同的 MTU，避免用上一次的写入净载荷重新协商。
+    private const val REQUEST_MTU = 247
+    private const val DEFAULT_MTU = 23
+    // 业务包最多 240 字节正文，另有 4 字节包头。
     var BLE_MTU = 240
     
     //当前配对密码
@@ -334,21 +337,25 @@ open class BleCore {
         super.onServicesDiscovered(device, gatt)
         device?.let {
           BleToolsLog.d(TAG, "连接 Discovered  ${it.bleName}")
-          Ble.getInstance<BleDevice>().setMTU(device.bleAddress, BLE_MTU, object :
+          fun onMtuReady(mtu: Int) {
+            // ATT 写入开销 3 字节，业务包头 4 字节。
+            BLE_MTU = minOf(240, mtu - 3 - 4)
+            if (mtu - 1 < 244) {
+              BleToolsLog.e(TAG, "MTU=$mtu，读取 244 字节特征值需要分段读取")
+            }
+            switchNotify(it, true, callback) {
+              callback.connected(it)
+            }
+          }
+          val requested = instance.setMTU(device.bleAddress, REQUEST_MTU, object :
             BleMtuCallback<BleDevice>() {
             override fun onMtuChanged(device: BleDevice?, mtu: Int, status: Int) {
               super.onMtuChanged(device, mtu, status)
               BleToolsLog.d(TAG, "设置MTU : $mtu  status = $status")
-              if (mtu != BLE_MTU + 10) {
-                BLE_MTU = mtu - 10
-              }
-
-              switchNotify(it, true, callback) {
-                callback.connected(it)
-              }
-
+              onMtuReady(if (status == BluetoothGatt.GATT_SUCCESS && mtu >= DEFAULT_MTU) mtu else DEFAULT_MTU)
             }
           })
+          if (!requested) onMtuReady(DEFAULT_MTU)
         }
       }
 
@@ -427,16 +434,15 @@ open class BleCore {
   ) {
     BleToolsLog.d(TAG, "开始读取")
     if (mainServiceUUID.isNotEmpty() && readChaUUID.isNotEmpty()) {
-      instance.readByUuid(
+      val started = instance.readByUuid(
         deviceIn,
         UUID.fromString(mainServiceUUID),
         UUID.fromString(readChaUUID), object : BleReadCallback<BleDevice>() {
           override fun onReadSuccess(dedvice: BleDevice?, characteristic: BluetoothGattCharacteristic?) {
 
-            if (characteristic != null && characteristic.value != null){
-              BleToolsLog.d(TAG, "readByUuid() 读取成功：${bytesToHexString(characteristic.value)}")
-              readCallBack.invoke(true,characteristic.value)
-            }
+            val data = characteristic?.value?.copyOf() ?: byteArrayOf()
+            BleToolsLog.d(TAG, "readByUuid() 读取成功：${bytesToHexString(data)}")
+            readCallBack(data.isNotEmpty(), data)
           }
 
           override fun onReadFailed(device: BleDevice?, failedCode: Int) {
@@ -446,6 +452,7 @@ open class BleCore {
           }
         }
       )
+      if (!started) readCallBack(false, byteArrayOf())
     } else {
       instance.read(deviceIn,object : BleReadCallback<BleDevice>() {
         override fun onReadSuccess(dedvice: BleDevice?, characteristic: BluetoothGattCharacteristic?) {

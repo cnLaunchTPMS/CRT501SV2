@@ -7,8 +7,9 @@ import androidx.lifecycle.ViewModel
 import cn.com.heaton.blelibrary.ble.model.BleDevice
 import com.cnlaunch.et3550blehelper.ble.tools.BleToolsLog
 import com.cnlaunch.et3550blehelper.ble.core.BleInstance
-import com.cnlaunch.et3550blehelper.ble.data.JsonPacketAssembler
+import com.cnlaunch.et3550blehelper.ble.data.JsonPacketReader
 import com.cnlaunch.et3550blehelper.ble.data.JsonPacketAssembler.Companion.generatePackets
+import com.cnlaunch.et3550blehelper.ble.tools.BleTools.bytesToHexString
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
@@ -17,6 +18,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.newSingleThreadContext
+import kotlinx.coroutines.withContext
+import java.io.IOException
 
 
 @DelicateCoroutinesApi
@@ -286,96 +289,40 @@ class Et3550BleViewModel : ViewModel(), DefaultLifecycleObserver {
     characteristicUUID: EnumEt3550UUID,
     callback: Et3550BleReadCallback
   ) {
-    scopeInner.launch(Dispatchers.IO) {
+    scopeInner.launch(Dispatchers.Main) {
       callback.onLoadingStatusChanged(true)
-      writeJsonData(
-        EnumEt3550UUID.UUID_READ_CONTROL,
-        "{\"RDC\":\"${characteristicUUID.key}\"}",
-        object : Et3550BleWriteCallback {
-          override fun onLoadingStatusChanged(isLoading: Boolean) {
-            callback.onLoadingStatusChanged(isLoading)
-          }
-
-          override fun onWriteResult(success: Boolean, errorMsg: String) {
-            if (success) {
-              scopeInner.launch(Dispatchers.IO) {
-                delay(1000)
-
-
-
-                val finished = java.util.concurrent.atomic.AtomicBoolean(false)
-
-                val assembler = JsonPacketAssembler(object : JsonPacketAssembler.AssemblerCallback {
-                  override fun onComplete(json: String) {
-                    if (finished.compareAndSet(false, true)) {
-                      scopeInner.launch(Dispatchers.Main) {
-                        callback.onLoadingStatusChanged(false)
-                        callback.onReadResult(true, json, "")
-                      }
-                    }
-                  }
-
-                  override fun onError(error: String) {
-                    if (finished.compareAndSet(false, true)) {
-                      scopeInner.launch(Dispatchers.Main) {
-                        callback.onLoadingStatusChanged(false)
-                        callback.onReadResult(false, "", error)
-                      }
-                    }
-                  }
-                })
-
-                scopeInner.launch(Dispatchers.IO) {
-                  // 最多防御性读取 300 次 30000 ms，避免死循环
-                  repeat(300) {
-                    if (finished.get()) {
-                      return@launch
-                    }
-
-                    BleToolsLog.e(TAG, "读取未完成，继续读取... 第${it + 1}包")
-
-                    BleInstance.readJsonByUUID(
-                      mainUUID,
-                      characteristicUUID.value
-                    ){ success, data ->
-                      if (success && data.isNotEmpty()) {
-                        assembler.accept(data)
-                      }else if (!success){
-                        BleToolsLog.e(TAG, "readJsonByUUID read failed")
-                        if (finished.compareAndSet(false, true)) {
-                          scopeInner.launch(Dispatchers.Main) {
-                            callback.onLoadingStatusChanged(false)
-                            callback.onReadResult(false, "", "read json failed")
-                          }
-                        }
-                        this.cancel()
-                      }
-                    }
-
-                    delay(interval)
-                  }
-
-                  // 超时仍未完成
-                  if (finished.compareAndSet(false, true)) {
-                    scopeInner.launch(Dispatchers.Main) {
-                      callback.onLoadingStatusChanged(false)
-                      callback.onReadResult(false, "", "read json timeout")
-                    }
-                  }
+      try {
+        val json = withContext(Dispatchers.IO) {
+          JsonPacketReader.read(
+            interval,
+            start = { done ->
+              val command = "{\"RDC\":\"${characteristicUUID.key}\"}"
+              submitPacketsSequentially(
+                mainUUID, EnumEt3550UUID.UUID_READ_CONTROL.value,
+                generatePackets(command, BleInstance.getMtuSize()), 0, done
+              )
+            },
+            readPacket = { done ->
+              BleInstance.readJsonByUUID(mainUUID, characteristicUUID.value) { ok, data ->
+                if (ok && data.size >= 4) {
+                  BleToolsLog.d(TAG, "${characteristicUUID.key} seq=${data[0].toInt() and 0xFF} total=${data[1].toInt() and 0xFF}")
                 }
-
-
-
+                done(ok, data)
               }
-            }else{
-              scopeInner.launch(Dispatchers.Main) {
-                callback.onLoadingStatusChanged(false)
-                callback.onReadResult(false, "", errorMsg)
-              }
+            },
+            onRetry = { reason ->
+              BleToolsLog.e(TAG, "${characteristicUUID.key} $reason，重新请求整组数据")
             }
-          }
+          )
         }
-      )
+        callback.onReadResult(true, json, "")
+        delay(500)
+      } catch (e: IOException) {
+        BleToolsLog.e(TAG, "${characteristicUUID.key} 读取失败：${e.message}")
+        callback.onReadResult(false, "", e.message.orEmpty())
+      } finally {
+        callback.onLoadingStatusChanged(false)
+      }
     }
   }
 
@@ -406,6 +353,8 @@ class Et3550BleViewModel : ViewModel(), DefaultLifecycleObserver {
 
       // 当前包成功，继续写下一个
       submitPacketsSequentially(
+          mainUUID = mainUUID,
+          characteristicUUID = characteristicUUID,
         packets = packets,
         index = index + 1,
         onResult = onResult

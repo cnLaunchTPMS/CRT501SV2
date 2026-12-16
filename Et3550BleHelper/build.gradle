@@ -72,6 +72,9 @@ dependencies {
     api 'cn.com.superLei:blelibrary:3.2.0'
 
 
+    implementation 'com.google.code.gson:gson:2.9.0'
+    testImplementation 'junit:junit:4.13.2'
+
     //TODO
     //发布到本地仓库命令
     //./gradlew :Et3550BleHelper:publishToMavenLocal

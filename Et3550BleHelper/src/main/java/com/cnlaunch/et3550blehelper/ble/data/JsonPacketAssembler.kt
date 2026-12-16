@@ -11,6 +11,7 @@ class JsonPacketAssembler(
 
   private var totalPackets = -1
   private val packetMap = TreeMap<Int, ByteArray>()
+  private var repeatedPackets = 0
 
   interface AssemblerCallback {
     fun onComplete(json: String)
@@ -19,12 +20,14 @@ class JsonPacketAssembler(
 
   fun reset() {
     totalPackets = -1
+    repeatedPackets = 0
     packetMap.clear()
   }
 
   fun accept(raw: ByteArray) {
     if (raw.size < 4) {
       callback.onError("Packet too short")
+      reset()
       return
     }
 
@@ -33,6 +36,12 @@ class JsonPacketAssembler(
     val len =
       (raw[2].toInt() and 0xFF) or
       ((raw[3].toInt() and 0xFF) shl 8)
+
+    if (seq >= total) {
+      callback.onError("Invalid seq=$seq total=$total")
+      reset()
+      return
+    }
 
     if (raw.size < 4 + len) {
       callback.onError("DATA_LEN mismatch")
@@ -50,7 +59,22 @@ class JsonPacketAssembler(
       return
     }
 
-    packetMap[seq] = raw.copyOfRange(4, 4 + len)
+    val payload = raw.copyOfRange(4, 4 + len)
+    val previous = packetMap[seq]
+    if (previous != null) {
+      // 同一序号的分段读取可能混入下一包的尾部，不能覆盖已收数据。
+      if (!previous.contentEquals(payload)) {
+        callback.onError("Conflicting packet seq=$seq")
+        reset()
+      } else if (++repeatedPackets >= 2) {
+        val missing = (0 until total).filterNot { packetMap.containsKey(it) }
+        callback.onError("Repeated packet seq=$seq missing=$missing")
+        reset()
+      }
+      return
+    }
+    repeatedPackets = 0
+    packetMap[seq] = payload
 
     // 是否收齐
     if (packetMap.size == totalPackets) {
